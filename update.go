@@ -6,7 +6,6 @@ import (
 	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -19,20 +18,10 @@ import (
 
 const maxUpdateSize = 64 << 20
 
-type releaseAsset struct {
-	Name string `json:"name"`
-	URL  string `json:"browser_download_url"`
-}
-
-type githubRelease struct {
-	Tag    string         `json:"tag_name"`
-	Assets []releaseAsset `json:"assets"`
-}
-
 type updater struct {
-	client     *http.Client
-	releaseURL string
-	platform   string
+	client      *http.Client
+	releasesURL string
+	platform    string
 }
 
 func updateApp() error {
@@ -45,11 +34,41 @@ func updateApp() error {
 		return fmt.Errorf("resolve installed binary: %w", err)
 	}
 	u := updater{
-		client:     &http.Client{Timeout: 2 * time.Minute},
-		releaseURL: "https://api.github.com/repos/Zihad550/go-timer/releases/latest",
-		platform:   runtime.GOOS + "_" + runtime.GOARCH,
+		client:      &http.Client{Timeout: 2 * time.Minute},
+		releasesURL: "https://github.com/Zihad550/go-timer/releases",
+		platform:    runtime.GOOS + "_" + runtime.GOARCH,
 	}
 	return u.update(executable, version, os.Stdout)
+}
+
+// latestTag reads the tag from the redirect that GitHub's latest release page
+// returns. The GitHub API is avoided because its unauthenticated rate limit is
+// shared by everyone on the same IP address.
+func (u updater) latestTag() (string, error) {
+	url := u.releasesURL + "/latest"
+	req, err := http.NewRequest(http.MethodHead, url, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("User-Agent", "go-timer-updater")
+	client := *u.client
+	client.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	location, err := resp.Location()
+	if err != nil {
+		return "", fmt.Errorf("HEAD %s: %s", url, resp.Status)
+	}
+	_, tag, _ := strings.Cut(location.Path, "/releases/tag/")
+	if tag == "" {
+		return "", fmt.Errorf("no release tag in redirect to %s", location)
+	}
+	return tag, nil
 }
 
 func (u updater) download(url string, dst io.Writer, limit int64) error {
@@ -77,52 +96,37 @@ func (u updater) download(url string, dst io.Writer, limit int64) error {
 }
 
 func (u updater) update(executable, currentVersion string, output io.Writer) error {
-	var metadata bytes.Buffer
-	if err := u.download(u.releaseURL, &metadata, 1<<20); err != nil {
+	tag, err := u.latestTag()
+	if err != nil {
 		return fmt.Errorf("check latest release: %w", err)
 	}
-	var release githubRelease
-	if err := json.Unmarshal(metadata.Bytes(), &release); err != nil {
-		return fmt.Errorf("read latest release: %w", err)
-	}
-	if release.Tag == "" {
-		return fmt.Errorf("latest release has no version tag")
-	}
-	if strings.TrimPrefix(currentVersion, "v") == strings.TrimPrefix(release.Tag, "v") {
-		fmt.Fprintf(output, "Already up to date (%s).\n", release.Tag)
+	if strings.TrimPrefix(currentVersion, "v") == strings.TrimPrefix(tag, "v") {
+		fmt.Fprintf(output, "Already up to date (%s).\n", tag)
 		return nil
 	}
 
 	archiveName := "go-timer_" + u.platform + ".tar.gz"
-	var archiveURL, checksumsURL string
-	for _, asset := range release.Assets {
-		switch asset.Name {
-		case archiveName:
-			archiveURL = asset.URL
-		case "checksums.txt":
-			checksumsURL = asset.URL
-		}
-	}
-	if archiveURL == "" {
-		return fmt.Errorf("release %s has no binary for %s", release.Tag, u.platform)
-	}
-	if checksumsURL == "" {
-		return fmt.Errorf("release %s has no checksums.txt", release.Tag)
-	}
+	// Download from the tag, not "latest", so both files are from one release
+	downloadURL := u.releasesURL + "/download/" + tag + "/"
 	var checksums bytes.Buffer
-	if err := u.download(checksumsURL, &checksums, 1<<20); err != nil {
+	if err := u.download(downloadURL+"checksums.txt", &checksums, 1<<20); err != nil {
 		return fmt.Errorf("download checksums: %w", err)
 	}
 	var expectedHash []byte
+	listed := false
 	for _, line := range strings.Split(checksums.String(), "\n") {
 		fields := strings.Fields(line)
 		if len(fields) == 2 && strings.TrimPrefix(fields[1], "*") == archiveName {
+			listed = true
 			expectedHash, _ = hex.DecodeString(fields[0])
 			break
 		}
 	}
+	if !listed {
+		return fmt.Errorf("release %s has no binary for %s", tag, u.platform)
+	}
 	if len(expectedHash) != sha256.Size {
-		return fmt.Errorf("missing or invalid checksum for %s", archiveName)
+		return fmt.Errorf("invalid checksum for %s", archiveName)
 	}
 
 	archive, err := os.CreateTemp("", "go-timer-update-*.tar.gz")
@@ -131,9 +135,9 @@ func (u updater) update(executable, currentVersion string, output io.Writer) err
 	}
 	defer os.Remove(archive.Name())
 	defer archive.Close()
-	fmt.Fprintf(output, "Updating %s to %s...\n", currentVersion, release.Tag)
+	fmt.Fprintf(output, "Updating %s to %s...\n", currentVersion, tag)
 	hash := sha256.New()
-	if err := u.download(archiveURL, io.MultiWriter(archive, hash), maxUpdateSize); err != nil {
+	if err := u.download(downloadURL+archiveName, io.MultiWriter(archive, hash), maxUpdateSize); err != nil {
 		return fmt.Errorf("download release: %w", err)
 	}
 	if !bytes.Equal(hash.Sum(nil), expectedHash) {
@@ -145,7 +149,7 @@ func (u updater) update(executable, currentVersion string, output io.Writer) err
 	if err := installUpdate(archive, executable); err != nil {
 		return err
 	}
-	fmt.Fprintf(output, "Updated to %s. Run go-timer again to use it.\n", release.Tag)
+	fmt.Fprintf(output, "Updated to %s. Run go-timer again to use it.\n", tag)
 	return nil
 }
 
