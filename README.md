@@ -77,6 +77,9 @@ timer -session "Pomodoro Session" 25m
 # Named timer with shorthand
 timer -s "Pomodoro Session" 25m
 
+# Combined shorthands: named timer, inline, starting paused
+timer -sip "Pomodoro Session" 25m
+
 # Display version
 timer -version
 
@@ -104,6 +107,8 @@ timer --reset -s "Pomodoro Session" 25m
 | `--paused` | `-p` | Start timer in paused state |
 | `--reset` | | Start fresh, ignoring saved sessions (overrides `--restore`) |
 | `--sessions` | | List all sessions |
+
+Shorthands can be combined in any order: `-ip` is `-i -p`. When a group includes `-s`, the name is the next argument, so `-si NAME` and `-is NAME` both mean `-i -s NAME`.
 
 ### Configuration File & Sessions
 
@@ -185,6 +190,7 @@ On Linux, when a countdown finishes, the app triggers a `notify-send` desktop no
 ```
 timer/
 ├── main.go         # CLI entry point and argument parsing
+├── flags.go        # Combined shorthand flag expansion
 ├── timer.go        # Core timer logic and event loop
 ├── display.go      # Text formatting and rendering
 ├── terminal.go     # Terminal control and raw mode

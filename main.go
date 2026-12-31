@@ -36,6 +36,7 @@ func usage() {
 	fmt.Fprintf(os.Stderr, "  -ui, -u       open UI for managing sessions\n")
 	fmt.Fprintf(os.Stderr, "  -session, -s  name for the timer\n")
 	fmt.Fprintf(os.Stderr, "  -sessions     list all sessions\n")
+	fmt.Fprintf(os.Stderr, "\nShorthands can be combined: -ip is -i -p, and -si NAME is -i -s NAME.\n")
 	fmt.Fprintf(os.Stderr, "\nExamples:\n")
 	fmt.Fprintf(os.Stderr, "  timer                    # counter/stopwatch (counts up)\n")
 	fmt.Fprintf(os.Stderr, "  timer 5                  # 5 seconds countdown (fullscreen)\n")
@@ -44,6 +45,7 @@ func usage() {
 	fmt.Fprintf(os.Stderr, "  timer -p 5m              # 5 minutes countdown starting paused\n")
 	fmt.Fprintf(os.Stderr, "  timer -session \"Pomodoro\" 25m  # named timer with notification\n")
 	fmt.Fprintf(os.Stderr, "  timer -s \"Pomodoro\" 25m              # named timer with notification (shorthand)\n")
+	fmt.Fprintf(os.Stderr, "  timer -si \"Pomodoro\" 25m             # named timer in inline mode (combined shorthands)\n")
 	fmt.Fprintf(os.Stderr, "  timer --restore                # restore \"default\" session from sessions.json\n")
 	fmt.Fprintf(os.Stderr, "  timer --restore --session NAME    # restore session named NAME\n")
 	fmt.Fprintf(os.Stderr, "  timer --restore -s NAME             # restore session named NAME\n")
@@ -56,7 +58,8 @@ func usage() {
 
 func main() {
 	flag.Usage = usage
-	flag.Parse()
+	// flag.CommandLine exits on error, so there is no error to handle
+	_ = flag.CommandLine.Parse(expandShortFlags(flag.CommandLine, os.Args[1:]))
 
 	if *updateMode {
 		if err := updateApp(); err != nil {
